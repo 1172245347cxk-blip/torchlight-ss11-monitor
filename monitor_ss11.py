@@ -1,160 +1,153 @@
 import os
+import re
 import requests
 import urllib3
 from datetime import datetime
-from urllib.parse import urlparse, parse_qs
 
-# 禁用 SSL 警告
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# === 配置区（手动更新这里！）===
-# 替换为当前最新公告的 ID（从链接中提取）
-LAST_KNOWN_CN_ID = "buYaN1rB"   # 👈 国服最新公告 ID
-LAST_KNOWN_EN_ID = "i9ncluYb82HD"   # 👈 国际服最新公告 ID（若无，可设为空字符串）
+# === 配置 ===
+# SENDKEY = os.getenv("SENDKEY")
+SENDKEY = "SCT307212T96Nn9XvUu5Ql06KeXWkHzwgH"
 
-CN_NEWSLIST_URL = "https://website.xdcdn.net/form/website/torchlight/news_cn.json"
-EN_NEWSLIST_URL = "https://website.xdcdn.net/form/website/torchlight/news.json"
+# 👇 在这里修改你要探测的赛季关键词（建议小写，如 "s12"）
+BASE_SEASON = "s11"  # ←←← 自定义这里！
 
-SENDKEY = os.getenv("SENDKEY")
-GIST_TOKEN = os.getenv("GIST_TOKEN")
 
-def send_wechat(title, link, prefix=""):
+# 自动生成常见变体：s12, ss12, SS12, sS12
+def generate_season_variants(base: str) -> list:
+    num_part = base.lstrip('sS')  # 提取数字部分，如 "12"
+    variants = set()
+    # 基础形式
+    variants.add(f"s{num_part}")
+    variants.add(f"ss{num_part}")
+    # 全大写
+    variants.add(f"S{num_part}")
+    variants.add(f"SS{num_part}")
+    # 混合大小写（常见错误/风格）
+    variants.add(f"sS{num_part}")
+    variants.add(f"Ss{num_part}")
+    return sorted(variants, key=lambda x: (-len(x), x))  # 长的优先（避免 ss12 被 s12 截断）
+
+
+SEASON_VARIANTS = generate_season_variants(BASE_SEASON)
+print(f"🔍 将探测以下赛季关键词变体: {SEASON_VARIANTS}")
+
+# 构建正则模式（不区分大小写，但显式包含常见写法更可靠）
+SEASON_PATTERN = '|'.join(re.escape(v) for v in SEASON_VARIANTS)
+ASSET_REGEX = re.compile(
+    rf'https://website\.xdcdn\.net/[^"\'>\s]*?(?:{SEASON_PATTERN})[^"\'>\s]*?\.(?:mp4|gif)',
+    re.IGNORECASE
+)
+
+# 预测路径：使用所有变体生成候选 URL
+PREDICTED_URLS = []
+
+# 国服 poster 路径（活动 ID 范围）
+for var in SEASON_VARIANTS:
+    PREDICTED_URLS.append(f"https://website.xdcdn.net/poster/227017/{var.upper()}/{var}_cn.mp4")
+
+# 国际服 homepage 路径
+for var in SEASON_VARIANTS:
+    PREDICTED_URLS.extend([
+        f"https://website.xdcdn.net/homepage/torchlight/video/{var}_pv_en.mp4",
+        f"https://website.xdcdn.net/homepage/torchlight/video/{var}_trailer_en.mp4",
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_moto_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_moto3_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_moto_3_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_rehan_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_rehan3_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_rehan_3_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_selena_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_selena2_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepath/torchlight/video/s{var[1:]}_hero_selena_2_en.mp4",  # 兼容 s12 形式
+        f"https://website.xdcdn.net/homepage/torchlight/imgs/v2.0/{var}_banner_en.webp",
+        f"https://website.xdcdn.net/homepage/torchlight/imgs/v2.0/{var}_keyart_cn.png",
+    ])
+
+# 官网地址
+SITES = {
+    "国服": "https://torchlight.xd.cn",
+    "国际服": "https://torchlight.xd.com"
+}
+
+
+def send_wechat(title, desc=""):
     if not SENDKEY:
-        print("❌ 未设置 SENDKEY，跳过微信推送")
-        return False
+        print("❌ 未设置 SENDKEY，跳过推送")
+        return
     url = f"https://sctapi.ftqq.com/{SENDKEY}.send"
     data = {
-        "title": f"{prefix}【火炬之光 SS11】{title}",
-        "desp": f"[查看公告]({link})\n\n> 检测时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        "title": f"【TL:Infinite】{title}",
+        "desp": f"{desc}\n\n> 探测时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
     }
     try:
         resp = requests.post(url, data=data, timeout=10)
-        success = resp.status_code == 200 and resp.json().get("code") == 0
-        print(f"✅ 微信推送成功: {title}" if success else f"⚠️ 推送失败: {resp.text}")
-        return success
-    except Exception as e:
-        print(f"⚠️ 微信推送异常: {e}")
-        return False
-
-
-def save_to_gist(title, link, content, region):
-    if not GIST_TOKEN:
-        print("⚠️ 未设置 GIST_TOKEN，跳过保存快照")
-        return False
-    headers = {"Authorization": f"token {GIST_TOKEN}"}
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    filename = f"torchlight-{region}-{now.replace(':', '-')}.txt"
-    data = {
-        "description": f"【{region}】{title}",
-        "public": False,
-        "files": {
-            filename: {
-                "content": f"标题: {title}\n链接: {link}\n时间: {now}\n\n---\n\n{content}"
-            }
-        }
-    }
-    try:
-        resp = requests.post("https://api.github.com/gists", headers=headers, json=data, timeout=15)
-        if resp.status_code == 201:
-            gist_id = resp.json()["id"]
-            print(f"✅ 全文快照已保存至 Gist: https://gist.github.com/{gist_id}")
-            return True
+        if resp.status_code == 200 and resp.json().get("code") == 0:
+            print(f"✅ 微信推送成功: {title}")
         else:
-            print(f"⚠️ Gist 保存失败: {resp.text}")
-            return False
+            print(f"⚠️ 推送失败: {resp.text}")
     except Exception as e:
-        print(f"⚠️ Gist 保存异常: {e}")
+        print(f"⚠️ 推送异常: {e}")
+
+
+def check_url_exists(url):
+    try:
+        resp = requests.head(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=8,
+            verify=False,
+            allow_redirects=True
+        )
+        return resp.status_code == 200
+    except:
         return False
 
 
-def extract_news_id(detail_url: str) -> str:
-    parsed = urlparse(detail_url)
-    return parse_qs(parsed.query).get("id", [None])[0]
-
-
-def fetch_news_json(news_id: str, region: str = "cn") -> str:
-    if not news_id:
-        return "⚠️ 无效公告 ID"
-    folder = "news_cn" if region == "cn" else "news/en"
-    json_url = f"http://website.xdcdn.net/form/website/torchlight/{folder}/{news_id}.json"
+def scan_html_for_assets(url, name):
     try:
-        print(f"📥 获取公告 JSON: {json_url}")
         resp = requests.get(
-            json_url,
+            url,
             headers={"User-Agent": "Mozilla/5.0"},
             timeout=10,
-            verify=False,
-            proxies={"http": None, "https": None}
+            verify=False
         )
-        resp.raise_for_status()
-        data = resp.json()
-        content_html = data.get("content", "")
-        if not content_html:
-            return "⚠️ JSON 中无 content 字段"
-
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(content_html, "html.parser")
-        text = soup.get_text(separator="\n", strip=True)
-        lines = [line.strip() for line in text.split("\n") if line.strip()]
-        clean_text = "\n\n".join(lines)
-        return clean_text[:8000] + ("\n\n...（内容过长，已截断）" if len(clean_text) > 8000 else "")
+        matches = ASSET_REGEX.findall(resp.text)
+        return list(set(matches))
     except Exception as e:
-        return f"⚠️ 获取公告失败: {str(e)}"
+        print(f"⚠️ 扫描 {name} HTML 失败: {e}")
+        return []
 
 
 def main():
-    updated = False
+    found_urls = set()
+    print(f"🎯 当前探测赛季: {BASE_SEASON} → 变体: {SEASON_VARIANTS}")
 
-    # === 国服检查 ===
-    try:
-        cn_resp = requests.get(CN_NEWSLIST_URL, timeout=10, verify=False)
-        cn_data = cn_resp.json()
-        announcements = cn_data.get("zh-cn", {}).get("announcement", [])
-        if announcements:
-            latest = announcements[0]
-            cn_title = latest["title"]
-            cn_link = latest["link"]
-            cn_id = extract_news_id(cn_link)
+    # 1. 探测预测 URL
+    print("\n--- 试探预测路径 ---")
+    for url in PREDICTED_URLS:
+        if check_url_exists(url):
+            print(f"✅ 发现: {url}")
+            found_urls.add(url)
 
-            if cn_id and cn_id != LAST_KNOWN_CN_ID:
-                print(f"🆕 发现国服新公告: {cn_title}")
-                full_content = fetch_news_json(cn_id, "cn")
-                send_wechat(cn_title, cn_link, "【国服】")
-                save_to_gist(cn_title, cn_link, full_content, "国服")
-                updated = True
-            else:
-                print("🔍 国服无新公告")
-        else:
-            print("⚠️ 国服公告列表为空")
-    except Exception as e:
-        print(f"⚠️ 国服检查失败: {e}")
+    # 2. 扫描官网 HTML
+    print("\n--- 扫描官网源码 ---")
+    for name, site_url in SITES.items():
+        assets = scan_html_for_assets(site_url, name)
+        for asset in assets:
+            print(f"✅ {name} 发现: {asset}")
+            found_urls.add(asset)
 
-    # === 国际服检查 ===
-    try:
-        en_resp = requests.get(EN_NEWSLIST_URL, timeout=10, verify=False)
-        en_data = en_resp.json()
-        announcements = en_data.get("en", {}).get("announcement", [])
-        if announcements:
-            latest = announcements[0]
-            en_title = latest["title"]
-            en_link = latest["link"]
-            en_id = extract_news_id(en_link)
-
-            if en_id and en_id != LAST_KNOWN_EN_ID:
-                print(f"🌍 发现国际服新公告: {en_title}")
-                full_content = fetch_news_json(en_id, "en")
-                send_wechat(en_title, en_link, "【国际服】")
-                save_to_gist(en_title, en_link, full_content, "国际服")
-                updated = True
-            else:
-                print("🔍 国际服无新公告")
-        else:
-            print("⚠️ 国际服公告列表为空")
-    except Exception as e:
-        print(f"⚠️ 国际服检查失败: {e}")
-
-    if not updated:
-        print("✅ 无新公告")
+    # 3. 推送结果
+    if found_urls:
+        title = f"🚨 发现 {len(found_urls)} 个 {BASE_SEASON.upper()} 新资源！"
+        desc = "\n".join(f"- [{i + 1}]({url})" for i, url in enumerate(sorted(found_urls)))
+        send_wechat(title, desc)
+        print("\n🎉 已推送！")
+    else:
+        print(f"\n📭 未发现 {BASE_SEASON.upper()} 相关资源")
 
 
 if __name__ == "__main__":
